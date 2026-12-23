@@ -1,6 +1,10 @@
 from pathlib import Path
 
 import joblib
+import numpy as np
+from scipy.sparse import csr_matrix, hstack
+
+from .features import feature_vector, vectorizer_text
 
 
 # ============================================================
@@ -31,6 +35,13 @@ if not MODEL_PATH.exists():
 
 model_artifact = joblib.load(MODEL_PATH)
 
+if "feature_names" not in model_artifact:
+    raise RuntimeError(
+        "The saved model is from the old pipeline (raw-URL TF-IDF only) and "
+        "would classify every URL as phishing. Regenerate it with "
+        "`python ml/train_url_model.py` and redeploy."
+    )
+
 
 # ============================================================
 # Extract Saved Model Components
@@ -39,6 +50,8 @@ model_artifact = joblib.load(MODEL_PATH)
 vectorizer = model_artifact["vectorizer"]
 
 model = model_artifact["model"]
+
+FEATURE_NAMES = model_artifact["feature_names"]
 
 LABEL_MAPPING = model_artifact["label_mapping"]
 
@@ -49,35 +62,44 @@ LABEL_MAPPING = model_artifact["label_mapping"]
 
 def predict_url(url: str) -> dict:
     """
-    Transform a raw URL using the saved TF-IDF vectorizer
-    and return the phishing detection prediction.
+    Build the same feature matrix the model was trained on (numeric URL
+    features + character TF-IDF) and return the phishing prediction.
     """
 
     # --------------------------------------------------------
-    # 1. Transform raw URL using the SAME vectorizer
-    #    fitted during model training
+    # 1. Numeric URL features + normalised text
+    #    (normalisation lives in features.py so training and
+    #    inference can never drift apart)
     # --------------------------------------------------------
 
-    url_features = vectorizer.transform([url])
+    dense = csr_matrix([feature_vector(url)])
+
+    text_features = vectorizer.transform([vectorizer_text(url)])
 
     # --------------------------------------------------------
-    # 2. Make prediction
+    # 2. Combine into the trained layout
+    # --------------------------------------------------------
+
+    url_features = hstack([dense, text_features]).tocsr()
+
+    # --------------------------------------------------------
+    # 3. Make prediction
     # --------------------------------------------------------
 
     prediction = model.predict(url_features)[0]
 
     # --------------------------------------------------------
-    # 3. Get prediction probabilities
+    # 4. Get prediction probabilities
     # --------------------------------------------------------
 
     probabilities = model.predict_proba(url_features)[0]
 
     probability = float(
-        probabilities[prediction]
+        probabilities[int(prediction)]
     )
 
     # --------------------------------------------------------
-    # 4. Return structured result
+    # 5. Return structured result
     # --------------------------------------------------------
 
     return {
@@ -85,6 +107,9 @@ def predict_url(url: str) -> dict:
         "label": LABEL_MAPPING[int(prediction)],
         "probability": probability,
         "features": {
-            "model_type": "Character TF-IDF + Logistic Regression"
+            "model_type": model_artifact.get(
+                "model_type",
+                "Character TF-IDF + URL features + Logistic Regression"
+            )
         }
     }
