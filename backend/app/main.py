@@ -50,6 +50,7 @@ def predict(request: URLRequest):
             "prediction": result["prediction"],
             "label": result["label"],
             "probability": result["probability"],
+            "typosquat": result["typosquat"],
             "features": result["features"]
         }
 
